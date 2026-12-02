@@ -26,6 +26,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const SHEET_URL = 'https://script.google.com/macros/s/AKfycbxOa9RuVzUGPSyZPJASWgEIYb1xyZ5WZjpxyZsA26QQd0plCOCJtLa9wlecKf82ciPJ/exec';
 
+  function withTimeout(promise, ms, timeoutMessage) {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(timeoutMessage)), ms);
+      })
+    ]).finally(() => clearTimeout(timer));
+  }
+
   function message(text, error = false) {
     status.textContent = text;
     status.style.color = error ? '#ff9696' : 'var(--cyan)';  
@@ -40,6 +50,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (code === 'auth/popup-blocked') {
       return 'Popup block aagirukku, allow pannunga.';
+    }
+    if (code === 'permission-denied') {
+      return 'Permission denied. Firestore rules publish aagiyirukka nu check pannunga.';
+    }
+    if (msg.includes('timed out')) {
+      return 'Database response late aagudhu. Firebase la Firestore database create/enable aagiyirukka nu check pannunga.';
     }
     if (
       !navigator.onLine ||
@@ -236,7 +252,11 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     try {
-      await db.collection('bookingRequests').add(booking);
+      await withTimeout(
+        db.collection('bookingRequests').add(booking),
+        12000,
+        'Firestore write timed out.'
+      );
 
       try {
         if (!SHEET_URL || SHEET_URL.startsWith('[PASTE_')) {
@@ -244,21 +264,38 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         const idToken = await currentUser.getIdToken();
-        const response = await fetch(SHEET_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            idToken,
-            firstName,
-            lastName,
-            phone,
-            service,
-            message: details
-          })
-        });
+        const controller = new AbortController();
+        const sheetTimer = setTimeout(() => controller.abort(), 12000);
+        let response;
 
-        if (!response.ok) {
-          throw new Error(`Sheet sync failed with status ${response.status}`);
+        try {
+          response = await fetch(SHEET_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              idToken,
+              firstName,
+              lastName,
+              phone,
+              service,
+              message: details
+            })
+          });
+        } finally {
+          clearTimeout(sheetTimer);
+        }
+
+        const rawText = await response.text();
+        let sheetResult = null;
+        try {
+          sheetResult = JSON.parse(rawText);
+        } catch {
+          // Ignore non-JSON response body
+        }
+
+        if (!response.ok || (sheetResult && sheetResult.ok === false)) {
+          throw new Error((sheetResult && sheetResult.error) || `Sheet sync failed with status ${response.status}`);
         }
       } catch (sheetError) {
         console.error('Google Sheet sync failed:', sheetError);
