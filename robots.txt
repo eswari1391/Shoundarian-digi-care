@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /firestore.rules
+
+Sitemap: https://shoundariandigicare.vercel.app/sitemap.xml
